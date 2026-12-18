@@ -1,10 +1,13 @@
 // server.js
 const express = require('express');
 const cors = require('cors');
+const path = require('path');
 const { google } = require('googleapis');
+const { projectsData, featuredBuilds } = require('./data/projectsData');
 require('dotenv').config();
 
 const app = express();
+app.set('trust proxy', true);
 
 // Enable Production Cross-Origin Resource Sharing for Frontend Access
 app.use(cors({
@@ -14,6 +17,25 @@ app.use(cors({
 }));
 
 app.use(express.json());
+app.use('/projects-assets', express.static(path.join(__dirname, '../public/projects')));
+
+function resolveAssetUrl(req, assetPath) {
+  if (!assetPath || assetPath.startsWith('http://') || assetPath.startsWith('https://')) {
+    return assetPath;
+  }
+  const baseUrl = `${req.protocol}://${req.get('host')}`;
+  return `${baseUrl}${assetPath}`;
+}
+
+function hydrateProject(req, project) {
+  return {
+    ...project,
+    img: resolveAssetUrl(req, project.img),
+    gallery: Array.isArray(project.gallery)
+      ? project.gallery.map((item) => resolveAssetUrl(req, item))
+      : undefined,
+  };
+}
 
 // 1. BULLETPROOF GOOGLE SHEETS AUTHENTICATION HANDSHAKE
 const auth = new google.auth.GoogleAuth({
@@ -97,6 +119,37 @@ app.post('/send-transmission', async (req, res) => {
     console.error("❌ Google Sheets Core API Execution Error:", error);
     res.status(500).json({ success: false, message: error.message });
   }
+});
+
+// Portfolio & Featured Builds endpoints
+app.get('/projects', (req, res) => {
+  const projects = projectsData.map((p) => hydrateProject(req, p));
+  res.status(200).json({ success: true, projects });
+});
+
+app.get('/projects/:slug', (req, res) => {
+  const index = projectsData.findIndex((p) => p.slug === req.params.slug);
+  if (index === -1) {
+    return res.status(404).json({ success: false, message: 'Project not found.' });
+  }
+  const project = hydrateProject(req, projectsData[index]);
+  const prevRaw = projectsData[(index - 1 + projectsData.length) % projectsData.length];
+  const nextRaw = projectsData[(index + 1) % projectsData.length];
+
+  res.status(200).json({
+    success: true,
+    project,
+    prevProject: { slug: prevRaw.slug, title: prevRaw.title },
+    nextProject: { slug: nextRaw.slug, title: nextRaw.title },
+  });
+});
+
+app.get('/featured-builds', (req, res) => {
+  const builds = featuredBuilds.map((item) => ({
+    ...item,
+    img: resolveAssetUrl(req, item.img),
+  }));
+  res.status(200).json({ success: true, featuredBuilds: builds });
 });
 
 // Root router status path for handling frontend mount pre-warming requests safely
